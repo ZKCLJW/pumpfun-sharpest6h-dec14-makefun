@@ -26,30 +26,31 @@ import makefun_bot  # noqa: E402
 SOL = makefun_bot.LAMPORTS_PER_SOL
 
 # --- sizing -------------------------------------------------------------
-MAIN_STAKE = 80_000_000          # 0.08 SOL for a conviction entry
+MAIN_STAKE = 50_000_000 # 0.05 SOL for a conviction entry
 PROBE_STAKE = 12_000_000         # 0.012 SOL, just over the 0.01 guardrail
 SLIPPAGE_BPS = 10_000            # replay fills are simulated; stay fillable
 
 # --- what a main entry must look like -----------------------------------
-MIN_REAL_SOL = 6 * SOL           # curve must already hold real demand
+MIN_REAL_SOL = 20 * SOL # curve must already hold real demand
 MAX_REAL_SOL = 70 * SOL          # beyond this the easy repricing is done
-MIN_TRADES_SEEN = 45             # broad participation, not one wallet
-LOOKBACK_SLOTS = 350             # roughly two to three minutes of flow
-MIN_RISE = 1.035                 # price up at least 3.5% over lookback
-NEAR_HIGH = 0.94                 # real reserves near their observed peak
-MAX_MAIN_POSITIONS = 4           # keep one slot free for probes/exits
+MIN_TRADES_SEEN = 200 # broad participation, not one wallet
+LOOKBACK_SLOTS = 350 # roughly two to three minutes of flow
+MIN_RISE = 1.02                  # price up at least 2% over lookback
+NEAR_HIGH = 0.98 # real reserves near their observed peak
+MAX_MAIN_POSITIONS = 3           # keep one slot free for probes/exits
+MAX_MAIN_ENTRIES = 16 # conviction bets are scarce by design
 
 # --- exits ---------------------------------------------------------------
-STOP_RATIO = 0.90                # cut a main position at -10%
-TAKE_RATIO = 1.22                # bank a main position at +22%
-TRAIL_ARM = 1.08                 # trailing stop arms once +8% seen
-TRAIL_GIVEBACK = 0.88            # then sell on a 12% fall from the peak
-MAX_HOLD_SLOTS = 4_500           # about half an hour, then move on
-PROBE_HOLD_SLOTS = 900           # probes close after a few minutes
+STOP_RATIO = 0.95                # cut a main position at -5%
+TAKE_RATIO = 1.08                # bank a main position at +8%
+TRAIL_ARM = 1.04                 # trailing stop arms once +4% seen
+TRAIL_GIVEBACK = 0.94            # then sell on a 6% fall from the peak
+MAX_HOLD_SLOTS = 2_000           # roughly a quarter hour, then move on
+PROBE_HOLD_SLOTS = 300 # probes close after a few minutes
 
 # --- guardrail pacing -----------------------------------------------------
 TARGET_ROUND_TRIPS = 24          # a little headroom over the required 20
-PROBE_EVERY_SLOTS = 1_400        # spread probes across the window
+PROBE_EVERY_SLOTS = 2_000 # spread probes across the window
 PROBE_MIN_REAL_SOL = 3 * SOL     # probes still need a fillable curve
 
 # Per-mint memory.  samples[mint] is a short list of
@@ -133,7 +134,13 @@ def exit_orders(state):
         bought_at = entered_at.get(mint, state.slot)
         held_for = state.slot - bought_at
         if mint in probe_mints:
-            should_sell = held_for >= PROBE_HOLD_SLOTS
+            start = entry_price.get(mint)
+            ratio = price / start if start else 1.0
+            should_sell = (
+                held_for >= PROBE_HOLD_SLOTS
+                or ratio <= STOP_RATIO
+                or ratio >= TAKE_RATIO
+            )
         else:
             start = entry_price.get(mint)
             ratio = price / start if start else 1.0
@@ -247,8 +254,11 @@ def on_batch(state, batch):
 
     # Conviction entries first: they are the whole point of the bot.
     main_held = sum(1 for mint in state.positions if mint not in probe_mints)
+    main_done = len(traded_mints - probe_mints)
     for mint in main_entry_candidates(state):
         if room <= 0 or main_held >= MAX_MAIN_POSITIONS:
+            break
+        if main_done >= MAX_MAIN_ENTRIES:
             break
         if committed >= caps["max_open_positions"]:
             break
@@ -266,6 +276,7 @@ def on_batch(state, batch):
         free -= MAIN_STAKE + tx
         committed += 1
         main_held += 1
+        main_done += 1
         room -= 1
 
     # Then, at a paced cadence, one small probe until the guardrail
